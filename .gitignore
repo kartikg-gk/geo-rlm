@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.env
+cache/
+
+# local smoke runs / build logs (real sweep results go to the HF Hub)
+eval/out/smoke*/
+eval/out/fake.jsonl*
+eval/out/build.log
+eval/out/*.log
+eval/out/**/.sweep.lock
+eval/out/**/transcripts/

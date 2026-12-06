@@ -1,0 +1,11 @@
+{
+ "episodes": 10,
+ "missing_finish_rate": 0.0,
+ "valid": true,
+ "reason": null,
+ "arm": "rlm-9b-batch",
+ "model": "Qwen/Qwen3.5-9B:primeintellect",
+ "passes": 1,
+ "split": "holdout",
+ "tasks": 10
+}

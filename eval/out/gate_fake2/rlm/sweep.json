@@ -1,0 +1,11 @@
+{
+ "episodes": 1,
+ "missing_finish_rate": 0.0,
+ "valid": true,
+ "reason": null,
+ "arm": "gate-fake2",
+ "model": "fake-qwen",
+ "passes": 1,
+ "split": "eval50",
+ "tasks": 1
+}

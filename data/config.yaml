@@ -1,0 +1,14 @@
+# Dataset build settings (decided 2026-12-04)
+seed: 0
+train_n: 1000
+eval_n: 200
+oversample: 1.3        # pick extra candidates; some sequences fail checks at fetch time
+max_per_cell: 3        # spread picks inside big countries
+cell_deg: 1.0          # split unit: 1 deg x 1 deg grid cells (~100 km)
+tile_zoom: 6
+lat_min: -60
+lat_max: 75
+neighbours: 2          # frames kept on each side of the start frame (for move)
+max_step_m: 150        # drop neighbour frames farther than this from the previous kept frame
+eval_buffer_km: 25     # train tasks closer than this to any eval task are dropped
+train_min_sep_km: 1    # near-duplicate train tasks (same street, other sequence) are dropped

@@ -1,0 +1,17 @@
+# Build context is the repo root. Keep data, secrets and local envs out of every image:
+# panoramas and task files reach only the env container, via a read-only mount.
+.env
+.env.*
+.git
+.venv
+.pytest_cache
+**/__pycache__
+*.egg-info
+cache
+data
+eval/out
+docs
+harness-explainer
+autotts-env.html
+tests
+tools

@@ -1,0 +1,11 @@
+{
+ "episodes": 200,
+ "missing_finish_rate": 0.0,
+ "valid": true,
+ "reason": null,
+ "arm": "rlm-9b-gate",
+ "model": "Qwen/Qwen3.5-9B:primeintellect",
+ "passes": 1,
+ "split": "eval",
+ "tasks": 200
+}

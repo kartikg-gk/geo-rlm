@@ -1,0 +1,52 @@
+# Sealed eval stack. The agent containers sit only on `sealed`, an internal network with no
+# route out: they can reach the env server and the model gateway, nothing else (no web, no
+# Mapillary, no host disk). Task files and panoramas live only in the env container.
+#
+#   GEO_RLM_ADMIN_KEY=... UPSTREAM_URL=http://host.docker.internal:8001/v1 \
+#     docker compose -f deploy/docker-compose.yml --profile agent build
+#   GEO_RLM_ADMIN_KEY=... UPSTREAM_URL=... docker compose -f deploy/docker-compose.yml up -d
+#
+# `up` starts env + gateway only. The driver (eval/run_prime_agent.py) runs on the host, talks
+# to env and gateway through the ports published on 127.0.0.1, and starts one fresh agent
+# container per episode with `docker compose run --rm agent` (no state carries between
+# episodes: the model's code runs as root and Prime Agent keeps memory/shells on disk).
+
+name: georlm
+
+networks:
+  sealed:
+    internal: true
+  outside: {}
+
+services:
+  env:
+    build: {context: .., dockerfile: server/Dockerfile}
+    restart: unless-stopped
+    environment:
+      GEO_RLM_ADMIN_KEY: ${GEO_RLM_ADMIN_KEY:?set GEO_RLM_ADMIN_KEY}
+      GEO_RLM_CACHE: /data/cache
+      # env only: fetch full-resolution originals on first zoom, as FineEnvs (geo_rlm/originals.py)
+      MAPILLARY_TOKEN: ${MAPILLARY_TOKEN:-}
+    volumes:
+      - ../cache:/data/cache
+    networks: [sealed, outside]
+    ports: ["127.0.0.1:8000:8000"]
+
+  gateway:
+    build: {context: .., dockerfile: deploy/gateway.Dockerfile}
+    restart: unless-stopped
+    environment:
+      GEO_RLM_ADMIN_KEY: ${GEO_RLM_ADMIN_KEY:?set GEO_RLM_ADMIN_KEY}
+      UPSTREAM_URL: ${UPSTREAM_URL:-http://host.docker.internal:8001/v1}
+      UPSTREAM_API_KEY: ${UPSTREAM_API_KEY:-}
+      MAX_CALLS: ${MAX_CALLS:-15}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [sealed, outside]
+    ports: ["127.0.0.1:9000:9000"]
+
+  agent:
+    profiles: [agent]  # not started by `up`; one container per episode via `run --rm`
+    build: {context: .., dockerfile: deploy/agent.Dockerfile}
+    environment:
+      GEO_RLM_URL: http://env:8000
+    networks: [sealed]
