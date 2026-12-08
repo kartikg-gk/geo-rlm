@@ -12,3 +12,4 @@ eval/out/build.log
 eval/out/*.log
 eval/out/**/.sweep.lock
 eval/out/**/transcripts/
+.venv-train/

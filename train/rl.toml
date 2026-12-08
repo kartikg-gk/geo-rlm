@@ -1,0 +1,108 @@
+# GRPO through Prime Agent on geo-rlm: Qwen3.5-4B, LoRA, one Modal container with 2 GPUs.
+# The policy update matches FineEnvs GeoGuesser run 1 (TRL 1.12 GRPOTrainer) term by term; see
+# HANDOFF §26 and tests_train/test_trl_parity.py. Harness-side limits (turns, context) differ.
+# prime-rl @1d67a81 + train/patches/prime-rl-0001-group-std.patch; verifiers @5c80814.
+#   uv run rl @ train/rl.toml --dry-run      # validate first (free)
+max_steps = 200                 # FineEnvs: plateau by 200-250 steps
+seq_len = 16384                 # measured: a lean round is ~5 calls, <=~15k tokens of context
+output_dir = "/vol/outputs/run1"
+
+[run]
+name = "geo-rlm-qwen3.5-4b-run1"
+
+[model]
+name = "Qwen/Qwen3.5-4B"
+
+[model.vlm]
+freeze_vision_encoder = true    # LoRA requires it; FineEnvs trained the language model only
+
+[deployment]
+num_infer_gpus = 1
+num_train_gpus = 1
+
+[ckpt]
+interval = 25                   # FineEnvs saved every 25; resume point if the run dies
+keep_last = 2
+keep_interval = 50
+
+[trainer.optim]                 # TRL/transformers AdamW defaults: betas 0.9/0.999, eps 1e-8 (prime-rl's too)
+lr = 3e-5                       # FineEnvs run 1
+weight_decay = 0.0              # transformers default
+max_norm = 1.0                  # transformers default
+
+[trainer.scheduler]             # transformers' default: linear decay from lr to 0 over max_steps, no warmup:
+type = "linear"                 # lr_t = lr * (200 - t) / 200. prime-rl's linear decays to min_lr at the last
+warmup_steps = 0                # step, so min_lr = lr / 200 gives exactly that factor at every step.
+decay_steps = 200
+min_lr = 1.5e-7
+
+[trainer.loss]                  # TRL loss_type "dapo", num_iterations 1, beta 0, IS correction off:
+type = "custom"                 # ratio == 1, no trust region, token mean over the step
+import_path = "geo_rlm_taskset.trl_loss.trl_dapo_loss"
+
+[trainer.model.lora]
+rank = 16                       # FineEnvs: r16, alpha 32, q/k/v/o
+alpha = 32.0
+dropout = 0.05                  # FineEnvs run 1
+target_modules = ["q_proj", "k_proj", "v_proj", "o_proj"]
+
+[monitors.file]
+path = "metrics.jsonl"          # read live by train/health.py
+
+[inference.vllm]
+max_model_len = 16384
+enable_prefix_caching = true    # 95% of a round's input is a repeated prefix (measured)
+gpu_memory_utilization = 0.85
+enable_auto_tool_choice = true
+tool_call_parser = "qwen3_xml"  # as FineEnvs' serve_checkpoint.py
+reasoning_parser = "qwen3"
+
+[inference.vllm.limit_mm_per_prompt]
+image = 64                      # = the eval gateway / deploy/serve_vllm.py cap: a round carries
+video = 0                       # every auto-shown view and re-attached image
+
+[orchestrator]
+batch_size = 8                  # one task x 8 rollouts per step: FineEnvs run 1 (ACCUM=2, 8 generations)
+max_staleness = 0               # TRL is synchronous: every rollout from the current policy
+
+[orchestrator.renderer]
+name = "qwen3.5"
+
+[orchestrator.train]
+group_size = 8
+
+[orchestrator.train.algo]
+type = "grpo"
+scale_by_group_std = true       # TRL scale_rewards="group": (r - mean) / (unbiased std + 1e-4)   [patch 0001]
+mask_truncated = true           # TRL mask_truncated_completions: out of the loss, still in mean/std [patch 0002]
+keep_zero_advantage = true      # TRL keeps zero-advantage tokens in the token mean; dead groups still step [0002]
+# beta = 0 (no KL term): prime-rl's grpo has none
+
+[orchestrator.train.select]
+shuffle = true
+seed = 0
+
+[orchestrator.train.sampling]
+temperature = 1.0               # FineEnvs
+top_p = 1.0
+max_completion_tokens = 4096
+
+[orchestrator.train.sampling.extra_body]
+chat_template_kwargs = { enable_thinking = false }   # FineEnvs: thinking off
+return_token_ids = true
+
+[[orchestrator.train.source]]
+name = "geo-rlm"
+env.taskset.id = "geo_rlm_taskset"
+env.taskset.cache_dir = "/vol/cache"
+env.taskset.split = "train"
+env.taskset.limit = 250                        # = modal_app.TRAIN_TASKS: the tasks whose originals `prep`
+                                               # pre-fetched (no network in training; eval zooms into originals)
+env.taskset.env_url = "http://127.0.0.1:8000"
+env.taskset.admin_key_file = "/run/geo-rlm/admin_key"
+env.agent.harness.id = "prime-agent"
+env.agent.harness.api = "openai-completions"
+env.agent.harness.skills = ["/opt/geo_skill"]
+env.agent.max_turns = 15                       # = the eval gateway's call cap
+env.agent.runtime.type = "custom"
+env.agent.runtime.import_path = "geo_rlm_taskset.sealed_runtime.SealedLocalBackend"

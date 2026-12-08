@@ -2,8 +2,8 @@
 
 Env actions (look, zoom, move, pin, guess) cost budget and return a View; each new view is shown
 to the model automatically, as in the reference game. read() hands code the image as a PIL
-object, attach() shows any image (an earlier view, a crop, a composite...) again. read(), attach(), history()
-and status() are free. Images go through Prime Agent's attachment display because its MCP
+object, attach() shows any image (an earlier view, a crop, a composite...) again. read(), history() and status() are
+free; attach(), place() and map() share 24 free uses. Images go through Prime Agent's attachment display because its MCP
 bridge drops image results.
 
 Config (set by the episode driver): GEO_RLM_URL, GEO_RLM_EPISODE.
@@ -24,7 +24,7 @@ from typing import Any
 ATTACHMENT = "application/vnd.prime-agent.attachment+json"
 MAX_DIMENSION, MAX_DATA_CHARS = 1200, 350_000  # Prime Agent's attachment limits
 
-__all__ = ["View", "look", "zoom", "move", "pin", "guess", "read", "attach", "history", "status"]
+__all__ = ["View", "look", "zoom", "move", "pin", "place", "map", "guess", "read", "attach", "history", "status"]
 
 
 @dataclass
@@ -121,6 +121,19 @@ async def pin(lat: float, lon: float) -> View:
     """Check a candidate coordinate: names its country and nearest town and shows a border map.
     Says nothing about how close it is to the answer. Costs 1 action (0.02)."""
     return await _act("pin", {"lat": lat, "lon": lon})
+
+
+async def place(lat: float, lon: float) -> View:
+    """Names the country and nearest town at a coordinate, without pinning it. Says nothing
+    about the answer. Free (shares the 24 free uses with attach and map)."""
+    return await _act("place", {"lat": lat, "lon": lon})
+
+
+async def map(lat: float | None = None, lon: float | None = None) -> View:  # noqa: A001
+    """Border map centred on (lat, lon), or on your last pin, with all your pins marked.
+    Free (shares the 24 free uses with attach and place)."""
+    args = {} if lat is None and lon is None else {"lat": lat, "lon": lon}
+    return await _act("map", args)
 
 
 async def guess(lat: float, lon: float) -> View:

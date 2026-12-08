@@ -1,0 +1,31 @@
+# Stage-0 smoke: the training source from train/rl.toml, run by `vf-run` with no GPU.
+# The model is tools/fake_model_server.py (or any OpenAI-compatible endpoint for stage 1).
+model = "fake/fake-qwen"
+num_rollouts = 2
+output_dir = "/work/vf-out"
+
+[client]
+base_url = "http://127.0.0.1:8011/v1"
+api_key_var = "FAKE_API_KEY"
+
+[select]
+limit = 1
+
+[env.taskset]
+id = "geo_rlm_taskset"
+cache_dir = "/work/cache"
+split = "train"
+env_url = "http://127.0.0.1:8000"
+admin_key_file = "/run/geo-rlm/admin_key"
+
+[env.agent]
+max_turns = 15
+
+[env.agent.harness]
+id = "prime-agent"
+api = "openai-completions"
+skills = ["/opt/geo_skill"]
+
+[env.agent.runtime]
+type = "custom"
+import_path = "geo_rlm_taskset.sealed_runtime.SealedLocalBackend"

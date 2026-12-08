@@ -53,8 +53,10 @@ def _countries() -> list[tuple[str, list[np.ndarray]]]:
     return out
 
 
-def pin_map(lat: float, lon: float, px: int = VIEW_PX, span_deg: float = 40.0) -> Image.Image:
-    """Map of country borders around a pinned point. Shows only the pin, never the answer."""
+def pin_map(lat: float, lon: float, px: int = VIEW_PX, span_deg: float = 40.0,
+            others: list[tuple[float, float]] | None = None) -> Image.Image:
+    """Map of country borders around a point. Shows the point and the model's own earlier pins
+    (`others`), never the answer."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -69,8 +71,10 @@ def pin_map(lat: float, lon: float, px: int = VIEW_PX, span_deg: float = 40.0) -
     half = span_deg / 2
     ax.set_xlim(lon - half, lon + half)
     ax.set_ylim(max(-90, lat - half / 2), min(90, lat + half / 2))
+    for olat, olon in others or []:
+        ax.plot([olon], [olat], marker="o", markersize=6, color="#1f4e9a", markeredgecolor="white")
     ax.plot([lon], [lat], marker="o", markersize=9, color="#d62728", markeredgecolor="white")
-    ax.text(0.02, 0.02, f"pin {lat:.2f}, {lon:.2f}", transform=ax.transAxes, fontsize=9,
+    ax.text(0.02, 0.02, f"centre {lat:.2f}, {lon:.2f}", transform=ax.transAxes, fontsize=9,
             bbox={"facecolor": "white", "alpha": 0.8, "edgecolor": "none"})
     ax.set_xticks([]); ax.set_yticks([])
     fig.canvas.draw()

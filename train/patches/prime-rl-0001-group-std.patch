@@ -1,0 +1,91 @@
+From 1877215a85d2e566c76869fc168bad3a3c7e69ef Mon Sep 17 00:00:00 2001
+From: geo-rlm <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 17:23:56 +0530
+Subject: [PATCH] grpo: optional scale_by_group_std (TRL scale_rewards=group)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/prime_rl/configs/blocks/algorithm.py     |  3 +++
+ src/prime_rl/orchestrator/algo/grpo.py           |  8 +++++++-
+ tests/unit/orchestrator/test_advantage.py        | 16 ++++++++++++++++
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py b/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
+index 6a4d9f7..04a07f8 100644
+--- a/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
+@@ -175,6 +175,9 @@ class GRPOAlgoConfig(BaseAlgoConfig):
+             return {"type": "linear", **value}
+         return value
+ 
++    scale_by_group_std: bool = False
++    """Divide each advantage by the group's reward standard deviation plus 1e-4 (TRL's ``scale_rewards="group"``, the original GRPO). Off keeps Dr. GRPO's plain ``reward - baseline``. With one prompt per step the std is the within-prompt spread, which collapses as the policy commits, so this amplifies late updates."""
++
+     length_weighted_baseline: bool = False
+     """Use the token-length-weighted group mean reward ``sum_i(L_i * r_i) / sum_i(L_i)`` as the baseline instead of the plain mean, where ``L_i`` is the number of trainable (mask-True, policy-sampled) tokens of rollout ``i`` summed across all its turns."""
+ 
+diff --git a/src/prime_rl/orchestrator/algo/grpo.py b/src/prime_rl/orchestrator/algo/grpo.py
+index 9d89295..8aac76d 100644
+--- a/src/prime_rl/orchestrator/algo/grpo.py
++++ b/src/prime_rl/orchestrator/algo/grpo.py
+@@ -8,7 +8,7 @@ from verifiers.v1.trace import min_new_input_tokens
+ from prime_rl.configs.blocks.algorithm import GRPOAlgoConfig
+ from prime_rl.configs.blocks.length_penalty import CostLengthPenaltyConfig, LinearSubagentLengthPenaltyConfig
+ from prime_rl.orchestrator.algo.base import Algorithm, iter_trainable_traces
+-from prime_rl.orchestrator.algo.routing import assign_reward_advantage, assign_rl_weight
++from prime_rl.orchestrator.algo.routing import assign_advantage, assign_reward_advantage, assign_rl_weight
+ 
+ if TYPE_CHECKING:
+     from prime_rl.env.heads import EpisodeHead
+@@ -63,6 +63,7 @@ class GRPOAlgorithm(Algorithm):
+         super().__init__(config, clients)
+         self.length_penalty = config.length_penalty
+         self.length_weighted_baseline = config.length_weighted_baseline
++        self.scale_by_group_std = config.scale_by_group_std
+         self.loss_aggregation = config.loss_aggregation
+ 
+     def reconfigure(self, config: GRPOAlgoConfig) -> None:
+@@ -120,8 +121,13 @@ class GRPOAlgorithm(Algorithm):
+         if self.length_weighted_baseline:
+             lengths = torch.tensor([trace.trainable_tokens for trace in traces], dtype=rewards.dtype)
+             baseline = (lengths * shaped_rewards).sum() / lengths.sum()
++        scale = 1.0
++        if self.scale_by_group_std and len(traces) > 1:
++            scale = 1.0 / (shaped_rewards.std().item() + 1e-4)  # unbiased std, as TRL
+         for trace, shaped_reward in zip(traces, shaped_rewards.tolist(), strict=True):
+             assign_reward_advantage(trace, shaped_reward, baseline.item())
++            if scale != 1.0:
++                assign_advantage(trace, (shaped_reward - baseline.item()) * scale)
+         num_tokens = sum(trace.trainable_tokens for trace in traces)
+         if self.loss_aggregation == "prompt" and num_tokens:
+             # rl weight 1/T_q per token: each group's weights sum to 1, and the trainer divides the
+diff --git a/tests/unit/orchestrator/test_advantage.py b/tests/unit/orchestrator/test_advantage.py
+index 30c3ec4..e48d11e 100644
+--- a/tests/unit/orchestrator/test_advantage.py
++++ b/tests/unit/orchestrator/test_advantage.py
+@@ -205,6 +205,22 @@ def test_grpo_plain_mean():
+     assert sum(advs) == pytest.approx(0.0, abs=1e-6)
+ 
+ 
++def test_grpo_scale_by_group_std():
++    rewards = [1.0, 0.5, 0.8, 0.2]
++    group = _make_group(rewards=rewards, completion_lengths=[10, 12, 8, 9])
++    heads = _score(GRPOAlgorithm(GRPOAlgoConfig(scale_by_group_std=True), clients=None), group)
++    mean, std = float(np.mean(rewards)), float(np.std(rewards, ddof=1))
++    assert [_scalar(h) for h in heads] == pytest.approx([(r - mean) / (std + 1e-4) for r in rewards], rel=1e-5)
++    assert _shaped(heads) == pytest.approx(rewards)  # logged shaped reward is unchanged
++
++
++def test_grpo_scale_by_group_std_off_by_default_and_zero_spread_safe():
++    assert GRPOAlgoConfig().scale_by_group_std is False
++    same = _make_group(rewards=[0.4, 0.4, 0.4], completion_lengths=[5, 6, 7])
++    heads = _score(GRPOAlgorithm(GRPOAlgoConfig(scale_by_group_std=True), clients=None), same)
++    assert [_scalar(h) for h in heads] == pytest.approx([0.0, 0.0, 0.0], abs=1e-9)
++
++
+ def test_grpo_singleton_group_is_zero():
+     # A group of size 1 has reward == mean, so its advantage is 0.
+     assert _grpo([_build_episode(0.7, sampled_lengths=[2])]) == pytest.approx([0.0], abs=1e-6)
+-- 
+2.53.0.windows.2
+

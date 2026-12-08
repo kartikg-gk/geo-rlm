@@ -277,3 +277,46 @@ def test_only_one_full_resolution_frame_kept(cache):
     e.zoom(30)
     e.move("forward")
     assert [k for k in e._panos if k[1]] == [(2, True)]
+
+
+def test_place_is_free_and_names_town(cache):
+    e = ep(cache)
+    o = e.place(48.85, 2.35)
+    assert "France" in o["text"] and o["image"] is None
+    assert e.actions_used == 0 and e.free_shows == 1
+    assert "pin" not in [h["action"] for h in e.log]  # no pin placed
+
+
+def test_place_and_map_bad_args_use_nothing(cache):
+    e = ep(cache)
+    assert e.place(200, 0)["text"].startswith("Error")
+    assert e.map()["text"].startswith("Error")  # no pins and no centre
+    assert e.map("x", 1)["text"].startswith("Error")
+    assert e.free_shows == 0 and e.actions_used == 0
+
+
+def test_map_free_with_pins_and_never_the_answer(cache):
+    e = ep(cache)
+    e.pin(40.0, -3.7)
+    e.pin(41.9, 12.5)
+    o = e.map()
+    assert o["image"] is not None and o["view_id"] is not None
+    assert "2 pin(s)" in o["text"] and e.actions == ["pin", "pin"]
+    assert str(TASK["lat"]) not in o["text"] and str(TASK["lon"]) not in o["text"]
+    assert e.map(10, 10)["image"] is not None and e.free_shows == 2
+
+
+def test_free_uses_shared_between_show_place_map(cache):
+    from geo_rlm.episode import MAX_FREE_SHOWS
+    e = ep(cache)
+    for i in range(MAX_FREE_SHOWS):
+        [e.show, lambda: e.place(0, 0), lambda: e.map(0, 0)][i % 3]()
+    assert e.actions_used == 0
+    e.place(0, 0)
+    assert e.actions == ["show"]  # past the shared cap a use costs one action
+
+
+def test_place_map_refused_after_guess(cache):
+    e = ep(cache)
+    e.guess(0, 0)
+    assert "over" in e.place(0, 0)["text"] and "over" in e.map(0, 0)["text"]

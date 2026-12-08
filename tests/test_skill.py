@@ -195,3 +195,14 @@ def test_gate_fails_until_guess(geo, capsys):
     assert gate.main() == 1 and "no guess yet" in capsys.readouterr().out
     run(g.guess(40.0, 3.0))
     assert gate.main() == 0
+
+
+def test_place_and_map_are_free_and_map_is_shown(geo):
+    g, fake, _, _ = geo
+    run(g.pin(48.8, 2.3))
+    before, shown = g.status()["actions_left"], len(fake.emitted)
+    p = run(g.place(45.0, 7.6))
+    assert "Italy" in p.text and p.view_id is None
+    m = run(g.map())
+    assert m.view_id is not None and len(fake.emitted) == shown + 1  # map auto-shown
+    assert g.status()["actions_left"] == before

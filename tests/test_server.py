@@ -141,3 +141,37 @@ def test_admin_key_blocks_agent_side_triangulation(client, monkeypatch):
     # but can still reattach to and play its own episode
     step = c.post("/step", json={"action": {"op": "look", "args": {"heading": 5}, "episode_id": "drv"}}).json()
     assert step["observation"]["actions_left"] == 11
+
+
+def test_place_and_map_ops_are_free(client):
+    c, _ = client
+    c.post("/reset", json={"split": "train", "task_id": "train-0000", "episode_id": "ep9"})
+    step = lambda op, args: c.post("/step", json={"action": {"op": op, "args": args, "episode_id": "ep9"}}).json()
+    r = step("place", {"lat": 48.85, "lon": 2.35})
+    assert "France" in r["observation"]["text"] and r["observation"]["actions_left"] == 12
+    r = step("map", {"lat": 48.85, "lon": 2.35})
+    assert r["observation"]["image_b64"] and r["observation"]["actions_left"] == 12
+
+
+def test_admin_fails_closed_without_key_or_dev_flag(client, monkeypatch):
+    c, _ = client
+    monkeypatch.delenv("GEO_RLM_INSECURE_NO_ADMIN")
+    r = c.post("/reset", json={"split": "train", "task_id": "train-0000", "episode_id": "x1"}).json()
+    assert "admin key" in r["observation"]["text"]
+    assert c.get("/episodes/x1").status_code == 403
+
+
+def test_finished_episodes_free_frames_and_expire_sooner(client, monkeypatch):
+    c, _ = client
+    from server import env as env_mod
+    c.post("/reset", json={"split": "train", "task_id": "train-0000", "episode_id": "m1"})
+    c.post("/step", json={"action": {"op": "look", "args": {"heading": 10}, "episode_id": "m1"}})
+    ep = env_mod.get_episode("m1")
+    assert ep._panos
+    c.post("/step", json={"action": {"op": "guess", "args": {"lat": 1, "lon": 2}, "episode_id": "m1"}})
+    assert not ep._panos  # frames released once the round is over
+    c.post("/reset", json={"split": "train", "task_id": "train-0000", "episode_id": "m2"})
+    t = env_mod.time.time()
+    monkeypatch.setattr(env_mod.time, "time", lambda: t + env_mod.DONE_TTL_S + 1)
+    env_mod._put("m3", Episode(TASK, env_mod.cache_dir()))  # any put sweeps expired entries
+    assert env_mod.get_episode("m1") is None and env_mod.get_episode("m2") is not None

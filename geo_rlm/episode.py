@@ -19,7 +19,7 @@ from geo_rlm.views import VIEW_PX, clamp_fov, perspective, pin_map, wrap_deg
 
 MAX_ACTIONS = 12
 MAX_PANO_WIDTH = 7680  # load cap: a 96 MP original OOM-killed the env server mid-sweep
-MAX_FREE_SHOWS = 24  # free re-shows of earlier views per episode (FineEnvs' free-tool cap)
+MAX_FREE_SHOWS = 24  # free uses per episode, shared by re-shows, place() and map() (FineEnvs' free-tool cap)
 HI_RES_FOV = 45.0  # at or below this field of view, render from the high-resolution original
 Obs = dict[str, Any]
 
@@ -212,20 +212,64 @@ class Episode:
         text += " This says nothing about how close the pin is to the answer."
         return self._obs(f"{text} {self._left()}", pin_map(la, lo, self.view_px))
 
-    @_locked
-    def show(self) -> dict:
-        """Account for re-showing an earlier view to the model. Free up to MAX_FREE_SHOWS per
-        episode, then each costs one action; refused when no action is left."""
+    def _free_use(self) -> tuple[bool, str]:
+        """Account for one free tool use (re-show, place, map). Free up to MAX_FREE_SHOWS per
+        episode, then each costs one action (0.01, as FineEnvs' free tools past their cap);
+        refused when no action is left."""
         if self.done or self.free_shows < MAX_FREE_SHOWS:
             self.free_shows += 0 if self.done else 1
-            left = MAX_FREE_SHOWS - self.free_shows
-            return {"ok": True, "text": f"Shown (free; {left} free re-shows left).", "actions_left": self.actions_left}
+            return True, f"free; {MAX_FREE_SHOWS - self.free_shows} free uses left"
         if self.actions_left <= 0:
-            return {"ok": False, "actions_left": 0,
-                    "text": "Error: free re-shows used up and no actions left. Only guess(lat, lon) is possible now."}
+            return False, "Error: free uses spent and no actions left. Only guess(lat, lon) is possible now."
         self._spend("show", {})
-        return {"ok": True, "text": f"Shown (cost 0.01: free re-shows used up). {self._left()}",
-                "actions_left": self.actions_left}
+        return True, f"cost 0.01: free uses spent. {self._left()}"
+
+    def _pins(self) -> list[tuple[float, float]]:
+        return [(h["lat"], h["lon"]) for h in self.log if h["action"] == "pin"]
+
+    @_locked
+    def show(self) -> dict:
+        """Account for re-showing an earlier view to the model (a free use)."""
+        ok, note = self._free_use()
+        if not ok:
+            return {"ok": False, "actions_left": self.actions_left, "text": note}
+        return {"ok": True, "text": f"Shown ({note}).", "actions_left": self.actions_left}
+
+    @_locked
+    def place(self, lat: Any, lon: Any) -> Obs:
+        """Country and nearest town at a coordinate, as FineEnvs' reverse_geocode. A free use."""
+        if self.done:
+            return self._obs("The episode is over. No further actions are possible.")
+        la, lo = _num(lat), _num(lon)
+        if la is None or lo is None or not -90 <= la <= 90 or not -180 <= lo <= 180:
+            return self._obs("Error: place(lat, lon) needs lat in [-90, 90] and lon in [-180, 180]. Nothing used.")
+        ok, note = self._free_use()
+        if not ok:
+            return self._obs(note)
+        return self._obs(f"{la:.2f}, {lo:.2f}: {describe_place(la, lo, 'that point')}. "
+                         f"This says nothing about the answer ({note}).")
+
+    @_locked
+    def map(self, lat: Any = None, lon: Any = None) -> Obs:
+        """Border map centred on a coordinate (default: the last pin) with all pins marked, as
+        FineEnvs' view_map. A free use."""
+        if self.done:
+            return self._obs("The episode is over. No further actions are possible.")
+        pins = self._pins()
+        if lat is None and lon is None:
+            if not pins:
+                return self._obs("Error: map() with no pins needs a centre: map(lat, lon). Nothing used.")
+            la, lo = pins[-1]
+        else:
+            la, lo = _num(lat), _num(lon)
+            if la is None or lo is None or not -90 <= la <= 90 or not -180 <= lo <= 180:
+                return self._obs("Error: map(lat, lon) needs lat in [-90, 90] and lon in [-180, 180]. Nothing used.")
+        ok, note = self._free_use()
+        if not ok:
+            return self._obs(note)
+        return self._obs(f"Map centred on {la:.2f}, {lo:.2f} with your {len(pins)} pin(s) in blue. "
+                         f"This says nothing about the answer ({note}).",
+                         pin_map(la, lo, self.view_px, others=pins))
 
     @_locked
     def guess(self, lat: Any, lon: Any) -> Obs:
@@ -235,6 +279,7 @@ class Episode:
         if la is None or lo is None or not -90 <= la <= 90 or not -180 <= lo <= 180:
             # As FineEnvs: an unusable guess is the policy's answer, scored 0, and ends the round.
             self.reward, self.done = 0.0, True
+            self._panos.clear()  # round over: no more renders; free the frames (~88 MB per original)
             self.log.append({"action": "guess", "invalid": repr((lat, lon))[:80]})
             return self._obs("No usable guess: lat must be in [-90, 90] and lon in [-180, 180]. "
                              "Scored 0. The episode is over.")
@@ -242,6 +287,7 @@ class Episode:
         self.distance_km = haversine_km(la, lo, self.task["lat"], self.task["lon"])
         self.reward = final_reward(self.distance_km, self.cost)
         self.done = True
+        self._panos.clear()  # round over: no more renders; free the frames (~88 MB per original)
         self.log.append({"action": "guess", "lat": round(la, 4), "lon": round(lo, 4)})
         return self._obs(f"Guess submitted. You were {round(self.distance_km)} km away. "
                          f"Score {self.reward:.3f}. The episode is over.")

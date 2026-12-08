@@ -68,7 +68,7 @@ def country_name(cc: str) -> str:
     return _country_names().get(cc, cc)
 
 
-def describe_place(lat: float, lon: float) -> str:
+def describe_place(lat: float, lon: float, what: str = "the pin") -> str:
     """What is at a pinned coordinate: country and nearest town (population over 1,000),
     with distance and direction from the pin. Depends only on the pin, never on the answer."""
     import reverse_geocoder
@@ -79,4 +79,4 @@ def describe_place(lat: float, lon: float) -> str:
     where = COMPASS[int(((bearing_deg(lat, lon, tlat, tlon) + 22.5) % 360) // 45)]
     region = f", {r['admin1']}" if r.get("admin1") else ""
     return (f"{country_name(r['cc'])} (nearest-town country); nearest town {r['name']}{region}, "
-            f"{round(km)} km {where} of the pin")
+            f"{round(km)} km {where} of {what}")

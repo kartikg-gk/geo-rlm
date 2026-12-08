@@ -227,3 +227,12 @@ def test_close_returns_last_conversation_without_image_bytes(gw):
     st = gw.post("/admin/slot/0/close", headers=ADMIN).json()
     t = json.dumps(st["transcript"])
     assert "print(1)" in t and "AAAA" not in t and "<image>" in t
+
+
+def test_admin_fails_closed_without_key_or_dev_flag(monkeypatch):
+    monkeypatch.delenv("GEO_RLM_INSECURE_NO_ADMIN")
+    monkeypatch.setenv("UPSTREAM_URL", "http://upstream/v1")
+    from deploy import gateway
+
+    c = TestClient(gateway.build_app(transport=fake_upstream()))
+    assert c.post("/admin/slot/z/reset").status_code == 403

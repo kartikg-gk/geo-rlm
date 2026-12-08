@@ -23,7 +23,8 @@ from openenv.core.env_server import Environment
 from geo_rlm.episode import Episode
 from server.models import GeoAction, GeoObservation, GeoState
 
-TTL_S = 4 * 3600
+TTL_S = 3600       # unfinished episode, since its last use (eval rounds time out at 15 min)
+DONE_TTL_S = 900   # finished episode: kept only for the scorer's read (training runs ~1,600 rounds)
 
 _lock = threading.Lock()
 _registry: dict[str, tuple[Episode, float]] = {}
@@ -37,11 +38,14 @@ def reset_registry() -> None:
 
 
 def admin_ok(key: str | None) -> bool:
-    """True when no GEO_RLM_ADMIN_KEY is configured (local tests) or the key matches."""
+    """True when the key matches GEO_RLM_ADMIN_KEY. With no key configured, admin routes are
+    refused (fail closed) unless GEO_RLM_INSECURE_NO_ADMIN=1 (local tests and dev only)."""
     import hmac
 
     expected = os.environ.get("GEO_RLM_ADMIN_KEY")
-    return expected is None or (key is not None and hmac.compare_digest(key, expected))
+    if expected is None:
+        return os.environ.get("GEO_RLM_INSECURE_NO_ADMIN") == "1"
+    return key is not None and hmac.compare_digest(key, expected)
 
 
 @lru_cache(maxsize=1)
@@ -64,7 +68,7 @@ def _tasks(split: str) -> dict[str, dict]:
 def _put(episode_id: str, ep: Episode) -> None:
     now = time.time()
     with _lock:
-        for k in [k for k, (_, t) in _registry.items() if now - t > TTL_S]:
+        for k in [k for k, (e, t) in _registry.items() if now - t > (DONE_TTL_S if e.done else TTL_S)]:
             del _registry[k]
         _registry[episode_id] = (ep, now)
 
@@ -157,6 +161,10 @@ class GeoEnv(Environment[GeoAction, GeoObservation, GeoState]):
                 obs = ep.move(a.get("direction"), a.get("meters", 10.0))
             elif action.op == "pin":
                 obs = ep.pin(a.get("lat"), a.get("lon"))
+            elif action.op == "place":
+                obs = ep.place(a.get("lat"), a.get("lon"))
+            elif action.op == "map":
+                obs = ep.map(a.get("lat"), a.get("lon"))
             else:
                 obs = ep.guess(a.get("lat"), a.get("lon"))
         except Exception:  # noqa: BLE001 - never leak paths or tracebacks to the agent

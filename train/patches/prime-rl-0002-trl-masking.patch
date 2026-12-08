@@ -1,0 +1,116 @@
+From 64ac4208b9e4b71f2b537aa8c2e4dab40c7b7ad9 Mon Sep 17 00:00:00 2001
+From: geo-rlm <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 22:30:42 +0530
+Subject: [PATCH] grpo: mask_truncated and keep_zero_advantage (TRL GRPOTrainer
+ parity)
+
+---
+ .../src/prime_rl/configs/blocks/algorithm.py  |  6 +++++
+ src/prime_rl/orchestrator/algo/grpo.py        | 24 +++++++++++++++--
+ tests/unit/orchestrator/test_advantage.py     | 27 +++++++++++++++++++
+ 3 files changed, 55 insertions(+), 2 deletions(-)
+
+diff --git a/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py b/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
+index 04a07f8..84405be 100644
+--- a/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
++++ b/packages/prime-rl-configs/src/prime_rl/configs/blocks/algorithm.py
+@@ -178,6 +178,12 @@ class GRPOAlgoConfig(BaseAlgoConfig):
+     scale_by_group_std: bool = False
+     """Divide each advantage by the group's reward standard deviation plus 1e-4 (TRL's ``scale_rewards="group"``, the original GRPO). Off keeps Dr. GRPO's plain ``reward - baseline``. With one prompt per step the std is the within-prompt spread, which collapses as the policy commits, so this amplifies late updates."""
+ 
++    mask_truncated: bool = False
++    """Take rollouts cut off by a length limit out of the rl loss and its token denominator, while they still count in the group's mean and std (TRL's ``mask_truncated_completions``). A rollout that ran out of turns (``max_turns``) is not truncated in TRL and still trains."""
++
++    keep_zero_advantage: bool = False
++    """Keep tokens whose advantage is exactly 0 in the rl loss's token denominator, and train on a group whose rollouts all score the same (a zero-gradient optimizer step), as TRL does. Off, prime-rl prunes them: the denominator counts only nonzero-advantage tokens and such a group never trains."""
++
+     length_weighted_baseline: bool = False
+     """Use the token-length-weighted group mean reward ``sum_i(L_i * r_i) / sum_i(L_i)`` as the baseline instead of the plain mean, where ``L_i`` is the number of trainable (mask-True, policy-sampled) tokens of rollout ``i`` summed across all its turns."""
+ 
+diff --git a/src/prime_rl/orchestrator/algo/grpo.py b/src/prime_rl/orchestrator/algo/grpo.py
+index 8aac76d..b970c4e 100644
+--- a/src/prime_rl/orchestrator/algo/grpo.py
++++ b/src/prime_rl/orchestrator/algo/grpo.py
+@@ -15,6 +15,11 @@ if TYPE_CHECKING:
+     from prime_rl.orchestrator.clients import InferenceClient
+ 
+ 
++KEEP_ZERO_ADVANTAGE = 1e-30
++"""Stand-in for an advantage of exactly 0 under ``keep_zero_advantage``: nonzero in float32,
++so the token stays in the rl component, and negligible in every gradient."""
++
++
+ def length_penalty_tokens(trace: vf.Trace) -> tuple[float, float, float, float]:
+     """Output and new input tokens on trainable branches, counted once per call: those of
+     the main agent's calls, then those of sub-agent calls."""
+@@ -64,6 +69,8 @@ class GRPOAlgorithm(Algorithm):
+         self.length_penalty = config.length_penalty
+         self.length_weighted_baseline = config.length_weighted_baseline
+         self.scale_by_group_std = config.scale_by_group_std
++        self.mask_truncated = config.mask_truncated
++        self.keep_zero_advantage = config.keep_zero_advantage
+         self.loss_aggregation = config.loss_aggregation
+ 
+     def reconfigure(self, config: GRPOAlgoConfig) -> None:
+@@ -126,8 +133,21 @@ class GRPOAlgorithm(Algorithm):
+             scale = 1.0 / (shaped_rewards.std().item() + 1e-4)  # unbiased std, as TRL
+         for trace, shaped_reward in zip(traces, shaped_rewards.tolist(), strict=True):
+             assign_reward_advantage(trace, shaped_reward, baseline.item())
+-            if scale != 1.0:
+-                assign_advantage(trace, (shaped_reward - baseline.item()) * scale)
++            advantage = (shaped_reward - baseline.item()) * scale
++            if self.mask_truncated and trace.is_truncated and trace.stop_condition != "max_turns":
++                # TRL mask_truncated_completions: a rollout cut off by a length limit counts in the
++                # group's mean and std but its tokens leave the loss and its denominator (a zero
++                # advantage is pruned). Running out of turns is not truncation in TRL (its last
++                # turn ends with EOS), so such a rollout still trains, as there.
++                advantage = 0.0
++            elif self.keep_zero_advantage and advantage == 0.0:
++                # TRL keeps zero-advantage tokens in the token-mean denominator, and a group
++                # whose rollouts all score the same still takes its (zero-gradient) optimizer
++                # step. Pruning drops exact zeros; this value is not zero but contributes
++                # nothing measurable to the gradient.
++                advantage = KEEP_ZERO_ADVANTAGE
++            if advantage != shaped_reward - baseline.item():
++                assign_advantage(trace, advantage)
+         num_tokens = sum(trace.trainable_tokens for trace in traces)
+         if self.loss_aggregation == "prompt" and num_tokens:
+             # rl weight 1/T_q per token: each group's weights sum to 1, and the trainer divides the
+diff --git a/tests/unit/orchestrator/test_advantage.py b/tests/unit/orchestrator/test_advantage.py
+index e48d11e..ea1f72c 100644
+--- a/tests/unit/orchestrator/test_advantage.py
++++ b/tests/unit/orchestrator/test_advantage.py
+@@ -644,3 +644,30 @@ def test_assign_advantage_zeros_non_trainable():
+     [trace] = received(_build_episode(0.0, sampled_lengths=[1], obs_lengths=[1])).traces
+     assign_advantage(trace, 0.7)
+     assert train_trace(trace)[0].advantages == pytest.approx([0.0, 0.7, 0.0])
++
++
++def test_grpo_mask_truncated_counts_in_stats_but_leaves_the_loss():
++    rewards = [1.0, 0.5, 0.8, 0.2]
++    group = _make_group(rewards=rewards, completion_lengths=[10, 12, 8, 9])
++    heads = [episode_head(episode) for episode in group]
++    heads[1].traces[0].is_truncated = True
++    heads[1].traces[0].stop_condition = "max_output_tokens"
++    heads[2].traces[0].is_truncated = True  # out of turns: not truncation in TRL, still trains
++    heads[2].traces[0].stop_condition = "max_turns"
++    asyncio.run(GRPOAlgorithm(GRPOAlgoConfig(scale_by_group_std=True, mask_truncated=True), clients=None).score_group(heads))
++    mean, std = float(np.mean(rewards)), float(np.std(rewards, ddof=1))
++    expected = [(r - mean) / (std + 1e-4) for r in rewards]
++    expected[1] = 0.0  # truncated: pruned from the rl loss and denominator
++    assert [_scalar(h) for h in heads] == pytest.approx(expected, rel=1e-5, abs=1e-12)
++
++
++def test_grpo_keep_zero_advantage_keeps_dead_groups_trainable():
++    from prime_rl.orchestrator.algo.grpo import KEEP_ZERO_ADVANTAGE
++    from prime_rl.orchestrator.algo.routing import is_trainable
++
++    same = _make_group(rewards=[0.4, 0.4, 0.4], completion_lengths=[5, 6, 7])
++    heads = _score(GRPOAlgorithm(GRPOAlgoConfig(scale_by_group_std=True, keep_zero_advantage=True), clients=None), same)
++    assert [_scalar(h) for h in heads] == [pytest.approx(KEEP_ZERO_ADVANTAGE)] * 3
++    assert np.float32(KEEP_ZERO_ADVANTAGE) != 0.0 and all(is_trainable(h.traces[0]) for h in heads)
++    off = _score(GRPOAlgorithm(GRPOAlgoConfig(scale_by_group_std=True), clients=None), same)
++    assert [_scalar(h) for h in off] == [0.0] * 3
+-- 
+2.53.0.windows.2
+

@@ -10,12 +10,16 @@ import sys
 
 from geo_rlm_skill import _step
 
+# Same words as the training taskset's nudge (geo_rlm_taskset.taskset.NUDGE; a test keeps them equal).
+NUDGE = ("The round has no guess yet. Run the code `await geo.guess(lat, lon)` with your best "
+         "estimate now; a round without a guess scores 0.")
+
 
 def main() -> int:
     obs = _step("view", {"view_id": 0})  # free; carries the episode's done flag
     if obs.get("done"):
         return 0
-    print("The round has no guess yet. Run the code: await geo.guess(lat, lon) with your best estimate.")
+    print(NUDGE)
     return 1
 
 

@@ -4,7 +4,7 @@ The agent container sits on a network with no internet. This gateway is its only
 model: it forwards OpenAI-compatible calls to UPSTREAM_URL and nothing else. Per slot (one slot
 per agent container) it
 
-- caps model calls per episode (MAX_CALLS, default 30: one call per kernel cell), answering
+- caps model calls per episode (MAX_CALLS, default 15: one call per kernel cell), answering
   further calls with a plain stop message so the agent ends its turn;
 - records finish_reason per call, so a sweep with too many truncated or empty replies can be
   thrown away (a dead tunnel looks like a model that never answers);
@@ -104,8 +104,14 @@ def _cfg() -> tuple[str, int, str | None, str | None]:
 
 
 def _admin(key: str | None) -> None:
+    """Admin routes need the key; with none configured they are refused (fail closed) unless
+    GEO_RLM_INSECURE_NO_ADMIN=1 (local tests and dev only)."""
     _, _, expected, _ = _cfg()
-    if expected is not None and not (key and hmac.compare_digest(key, expected)):
+    if expected is None:
+        if os.environ.get("GEO_RLM_INSECURE_NO_ADMIN") != "1":
+            raise HTTPException(status_code=403, detail="admin key not configured")
+        return
+    if not (key and hmac.compare_digest(key, expected)):
         raise HTTPException(status_code=403, detail="admin key required")
 
 
